@@ -5,93 +5,86 @@
 [![Root: KernelSU](https://img.shields.io/badge/Root-KernelSU-blue.svg)]()
 [![Version](https://img.shields.io/badge/Version-v3.0-orange.svg)]()
 
-机型伪装的**完整备份与还原工具包**。
+机型伪装的完整备份与还原工具包。
 
-用来解决一个很多人踩过的坑：**装了机型伪装模块，卸载后发现系统没干净。**
+针对机型伪装模块卸载后系统属性残留的问题，提供属性备份、完整还原与残留痕迹清理。
 
 ---
 
-## 一、为什么需要这套工具
+## 一、设计背景
 
-2026-11-18 ~ 11-19 连续做了三台机型的伪装（红魔 11 / 红魔 12 / 一加 16），卸载后发现**旧还原方案有三个致命缺陷**：
+在红魔 11、红魔 12、一加 16 三台设备上执行伪装与卸载测试后，确认早期还原方案存在三项缺陷：
 
-| # | 缺陷 | 后果 | v3 修正 |
-|---|---|---|---|
-| ① | `ro.build.display.id` 不在备份里 | 卸载后版本号停在错值（显示 `AQ3A.240812.002` 而非 `RedMagicOS10.0.12`） | 从 `/system/build.prop` 直读原值 |
-| ② | AppOps 指纹文件没清 | `/data/system/appops/zteExtra/` 里留下以伪装指纹命名的 XML，**暴露伪装机型** | 自动扫描并按伪装关键字清理 |
-| ③ | 以为"重启会自动回落" | 实际 `resetprop` 改的值**不会自己弹回**，必须显式写回 | 全部属性逐一显式 `resetprop -n` |
+| 缺陷 | 后果 | v3 的处理方式 |
+|---|---|---|
+| `ro.build.display.id` 不在备份范围内 | 卸载后版本号停留在伪装值（显示 `AQ3A.240812.002` 而非 `RedMagicOS10.0.12`） | 从 `/system/build.prop` 直接读取原值 |
+| AppOps 指纹文件未清理 | `/data/system/appops/zteExtra/` 下残留以伪装指纹命名的 XML 文件，暴露伪装记录 | 自动扫描并按伪装关键字清理 |
+| 认为重启后属性会自动回落 | `resetprop` 写入的值不会自行失效，必须显式写回 | 全部属性逐一执行 `resetprop -n` |
 
 ---
 
 ## 二、核心原理
 
-### 2.1 为什么不能靠 `getprop` 备份
+### 2.1 属性备份不能依赖 `getprop`
 
 ```
 getprop ro.product.model
         ↓
-   读的是内存属性表
+   读取内存属性表
         ↓
-   resetprop 改过之后就污染了
+   resetprop 改写后该表已被污染
         ↓
-   备份下来的是"假值"
+   备份结果为伪装值
 ```
 
-**正确做法：直接从分区文件读。**
+正确做法是直接读取分区文件：
 
 ```sh
-# 从 /system/build.prop、/vendor/build.prop 等文件里 grep 原值
+# 从 /system/build.prop、/vendor/build.prop 等文件读取原值
 _orig=$(grep -m1 '^ro.product.model=' /system/build.prop | cut -d= -f2-)
 ```
 
 | 数据来源 | 可信度 | 说明 |
 |---|---|---|
-| `getprop` | ❌ 不可信 | 内存层，可能已被改写 |
-| `/system/build.prop` | ✅ 可信 | 只读分区，原始定义 |
-| `/vendor/build.prop` | ✅ 可信 | 同上 |
-| `/odm/build.prop` | ✅ 可信 | 同上 |
-| `/product/build.prop` | ✅ 可信 | 同上 |
+| `getprop` | 不可信 | 内存层，可能已被改写 |
+| `/system/build.prop` | 可信 | 只读分区，原始定义 |
+| `/vendor/build.prop` | 可信 | 同上 |
+| `/odm/build.prop` | 可信 | 同上 |
+| `/product/build.prop` | 可信 | 同上 |
 
-### 2.2 为什么 `resetprop` 改的值不会自动恢复
+### 2.2 `resetprop` 写入值的生命周期
 
-很多人的误解：
-
-> 「resetprop 是内存操作，重启就没了，不用管。」
-
-**这个理解只对了一半。**
+常见误解是认为 `resetprop` 仅操作内存，因此无需处理。实际情况取决于卸载后是否重启：
 
 | 场景 | 是否自动恢复 |
 |---|---|
-| 重启手机 | ✅ 会恢复（内存清空） |
-| 卸载模块后**不重启** | ❌ **不会恢复**，属性还是假值 |
-| 卸载模块后重启 | ✅ 会恢复 |
+| 重启设备 | 会恢复，内存属性表重新初始化 |
+| 卸载模块后不重启 | 不会恢复，属性仍为伪装值 |
+| 卸载模块后重启 | 会恢复 |
 
-所以**卸载时如果不显式写回真实值，在重启之前属性一直是假的**。这期间的任何 App 检查都会看到假机型。
+因此在卸载至重启之间，任何读取设备属性的应用都会获得伪装值。`uninstall.sh` 必须在卸载瞬间写回真实值。
 
-`uninstall.sh` 必须做到：**卸载瞬间就把值写回去**。
+### 2.3 AppOps 残留的产生原因
 
-### 2.3 AppOps 残留是怎么产生的
-
-Android 的 AppOps 服务在运行时会把一些设备指纹写进 XML：
+Android 的 AppOps 服务在运行时会将以设备指纹派生的标识写入 XML：
 
 ```
 /data/system/appops/
 ├── zteExtra/
-│   └── <fingerprint_hash>.xml      ← 用伪装后的指纹命名
+│   └── <fingerprint_hash>.xml      ← 以伪装后的指纹命名
 └── ...
 ```
 
-**问题是：卸载模块不会删这些 XML。**
+卸载模块不会删除这些文件。其影响为：
 
-后果：
-- 文件名叫伪装机型的指纹 hash
-- 任何有 root 权限的工具（或取证软件）能一眼看出你伪装过
-- 部分安全 App 会检查这个目录
+- 文件名即为伪装机型的指纹哈希
+- 具备 root 权限的工具或取证软件可直接识别伪装行为
+- 部分安全类应用会检查该目录
 
-**修复：还原时扫描并删除。**
+处理方式是在还原时扫描并删除：
 
 ```sh
-# 扫描 appops 目录下所有 xml，检查内容里有没有伪装关键字
+# 扫描 appops 目录下所有 xml，检查内容中是否包含伪装关键字
 for f in /data/system/appops/*/*.xml; do
   if grep -q "$SPOOF_KEYWORD" "$f" 2>/dev/null; then
     rm -f "$f"
@@ -101,20 +94,20 @@ done
 
 ---
 
-## 三、两个脚本的分工
+## 三、脚本分工
 
-### 3.1 `backup_props.sh` —— 伪装**前**运行
+### 3.1 `backup_props.sh`：伪装前运行
 
-**必须先跑这个，再装伪装模块。**
+需在安装任何伪装模块之前执行。
 
 | 项目 | 内容 |
 |---|---|
-| 运行时机 | 安装任何伪装模块**之前** |
+| 运行时机 | 安装伪装模块之前 |
 | 输出位置 | `/sdcard/红魔本机/原机型参数备份/prop_full_backup_<时间戳>_<机型>.txt` |
-| 数据来源 | 直接读分区 `build.prop` 文件 |
-| 包含内容 | model / device / name / brand / fingerprint / display.id（8 个分区副本全采集） |
+| 数据来源 | 直接读取分区 `build.prop` 文件 |
+| 包含内容 | model / device / name / brand / fingerprint / display.id，8 个分区副本全部采集 |
 
-**输出格式示例：**
+输出文件格式：
 
 ```
 ORIG_MODEL=NX729J
@@ -126,35 +119,33 @@ ORIG_FP=nubia/NX729J/NX729J:15/AQ3A.../user/release-keys
 ...
 ```
 
-> ⚠️ **这个备份文件要保存好。** 它是唯一能证明你原厂机型的东西。
+该文件是还原时唯一可确认原厂参数的依据，应妥善保管。
 
-### 3.2 `full_restore.sh` —— 卸载**前**运行
+### 3.2 `full_restore.sh`：卸载前运行
 
-**不是必须的**（模块自带 `uninstall.sh`），但**更彻底**。
+模块自带的 `uninstall.sh` 可完成基础还原，本脚本提供更完整的还原覆盖。
 
 | 项目 | 内容 |
 |---|---|
-| 运行时机 | 卸载伪装模块**之前**（或之后立刻） |
-| 优先级 | 优先读备份文件；没备份则从分区 `build.prop` 现场采集 |
-| 6 个步骤 | 见下 |
-
-**执行流程：**
+| 运行时机 | 卸载伪装模块之前，或卸载后立即执行 |
+| 取值优先级 | 备份文件 → 分区 `build.prop` 现场采集 → 兜底默认值 |
+| 执行步骤 | 见下表 |
 
 | 步骤 | 动作 |
 |---|---|
-| 1 | 采集原厂值（备份文件 → 分区文件 → 兜底默认） |
+| 1 | 采集原厂值 |
 | 2 | 还原 8 个分区副本（model / device / name） |
 | 3 | 还原指纹（`ro.build.fingerprint` + `ro.product.build.fingerprint`） |
-| 4 | 还原版本号（`ro.build.display.id`）← **旧方案漏掉的就是这个** |
+| 4 | 还原版本号（`ro.build.display.id`） |
 | 5 | 清理 AppOps 伪装残留 |
 | 6 | 清理模块目录与日志 |
-| 末 | 最终校验（逐项 `getprop` 比对） |
+| 末 | 逐项 `getprop` 比对校验 |
 
-### 3.3 `fix_display.sh` —— 应急补丁
+### 3.3 `fix_display.sh`：应急修复
 
-**只修 `ro.build.display.id` 这一个值。**
+仅修复 `ro.build.display.id` 单个属性。
 
-场景：已经卸载了但版本号还显示错的，跑一下这个就恢复了。
+适用于模块已卸载但版本号仍为错值的场景。
 
 ```sh
 #!/system/bin/sh
@@ -170,35 +161,35 @@ echo "=== 修改后 ==="
 getprop ro.build.display.id
 ```
 
-> 📌 脚本里的 `RedMagicOS10.0.12` 是**示例值**，用前请改成你自己的真实版本号。
+脚本中的 `RedMagicOS10.0.12` 为示例值，使用前需替换为设备真实版本号。
 
 ---
 
 ## 四、使用流程
 
-### 完整流程（推荐）
+### 完整流程
 
 ```sh
-# ① 装任何伪装模块之前，先备份
+# ① 安装伪装模块之前，先执行备份
 su -c 'sh backup_props.sh'
 
-# ② 确认备份文件生成
+# ② 确认备份文件已生成
 cat /sdcard/红魔本机/原机型参数备份/prop_full_backup_*.txt
 
-# ③ 现在可以放心装伪装模块了
+# ③ 安装伪装模块
 #    ...
 
-# ④ 想恢复时，先跑完整还原
+# ④ 需要恢复时，先执行完整还原
 su -c 'sh full_restore.sh'
 
-# ⑤ 再从模块管理器卸载伪装模块
-# ⑥ 重启
+# ⑤ 从模块管理器卸载伪装模块
+# ⑥ 重启设备
 ```
 
-### 只说版本号不对
+### 仅版本号异常
 
 ```sh
-# 改好 fix_display.sh 里的目标值后
+# 修改 fix_display.sh 中的目标值后执行
 su -c 'sh fix_display.sh'
 ```
 
@@ -209,11 +200,11 @@ su -c 'sh fix_display.sh'
 | 项目 | 要求 |
 |---|---|
 | Android | 8.0+ |
-| Root | KernelSU（LKM / GKI）或 Magisk，需要 `resetprop` |
-| resetprop 路径 | `/data/adb/ksu/bin/resetprop` 或 PATH 里的 `resetprop` |
-| 已测试设备 | 红魔 8S Pro+ (NX729J)、红魔 11 Pro+ (NX809J) |
+| Root | KernelSU（LKM / GKI）或 Magisk，需提供 `resetprop` |
+| resetprop 路径 | `/data/adb/ksu/bin/resetprop` 或 PATH 中的 `resetprop` |
+| 已测试设备 | 红魔 8S Pro+（NX729J）、红魔 11 Pro+（NX809J） |
 
-> ⚠️ **其他品牌未测试。** 不同厂商的 `ro.product.*` 副本数量不同，脚本里的 8 个分区是红魔/中兴系的实测结果，其他品牌可能有缺漏或多出。
+其他品牌未测试。不同厂商的 `ro.product.*` 副本数量不同，脚本中的 8 个分区为红魔 / 中兴系实测结果，其他品牌可能存在缺失或多余项。
 
 ---
 
@@ -221,12 +212,12 @@ su -c 'sh fix_display.sh'
 
 | 风险 | 说明 |
 |---|---|
-| **改属性会导致开机失败** | 极少数情况下写错 `ro.hardware` 之类会黑屏。本工具**只碰 product 类属性**，不碰硬件相关 |
-| **备份文件丢失** | 备份没了就只能靠分区文件现场采集，如果分区文件也被改过就无从还原 |
-| **AppOps 误删** | 清理逻辑按关键字匹配，若判定条件过宽可能误删无关 XML |
-| **不适用于写分区型伪装** | 本工具针对**内存属性型**伪装（resetprop），对直接改分区的方案无效 |
+| 属性错误可导致开机失败 | 改写 `ro.hardware` 等属性可能造成黑屏。本工具仅修改 product 类属性，不涉及硬件相关属性 |
+| 备份文件丢失 | 备份丢失后只能依赖分区文件现场采集；若分区文件同样被改写，则无法还原 |
+| AppOps 误删 | 清理逻辑基于关键字匹配，判定条件过宽时可能删除无关 XML |
+| 不适用于写分区型伪装 | 本工具针对内存属性型伪装（resetprop），对直接改写分区的方案无效 |
 
-**使用前请务必备份。本工具按现状提供，使用者自行承担风险。**
+使用前需完成备份。本工具按现状提供，使用者自行承担风险。
 
 ---
 
@@ -234,9 +225,9 @@ su -c 'sh fix_display.sh'
 
 | 文件 | 行数 | 作用 |
 |---|---:|---|
-| `backup_props.sh` | ~80 | 伪装前备份（读分区文件，不读内存） |
-| `full_restore.sh` | ~230 | 完整还原（6 步 + 最终校验） |
-| `fix_display.sh` | 12 | 应急修复 display.id |
+| `backup_props.sh` | 约 80 | 伪装前备份，读取分区文件而非内存 |
+| `full_restore.sh` | 约 230 | 完整还原（6 步 + 最终校验） |
+| `fix_display.sh` | 12 | 应急修复 `ro.build.display.id` |
 
 ---
 
