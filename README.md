@@ -250,8 +250,9 @@ su -c 'sh fix_display.sh'
 
 | 项目 | 说明 |
 |---|---|
-| [android-device-spoof](https://github.com/LingMeng0001/android-device-spoof) | 机型伪装模块（本工具的配套模块） |
-| [android-memory-recycle](https://github.com/LingMeng0001/android-memory-recycle) | 内存回收模块 |
-| [android-login-snapshot](https://github.com/LingMeng0001/android-login-snapshot) | 登录态快照 |
-| [dex-toolkit](https://github.com/LingMeng0001/dex-toolkit) | DEX 分析工具集 |
+| [android-memory-recycle](https://github.com/LingMeng0001/android-memory-recycle) | 内存回收模块（KernelSU LKM） |
+| [android-device-spoof](https://github.com/LingMeng0001/android-device-spoof) | 机型伪装模块（KernelSU LKM） |
+| [android-spoof-restore](https://github.com/LingMeng0001/android-spoof-restore) | 伪装备份与还原工具 |
+| [android-login-snapshot](https://github.com/LingMeng0001/android-login-snapshot) | App 登录态快照 |
 | [android-remote-actions](https://github.com/LingMeng0001/android-remote-actions) | 服务端下发指令框架 |
+| [dex-toolkit](https://github.com/LingMeng0001/dex-toolkit) | DEX 静态分析工具集 |
